@@ -1,0 +1,83 @@
+name: Fetch JSON (latest + archive)
+
+on:
+  schedule:
+    - cron: "0 6 * * 6"   # sobota 06:00 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download JSON to latest
+        run: |
+          set -euo pipefail
+          mkdir -p data data/archive
+          curl -fsSL "https://vvs.broadcom.com/service/vsan/all.json" -o "data/latest.json"
+
+      - name: Validate JSON (Python) - validates the downloaded file
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, sys, pathlib
+
+          path = pathlib.Path("data/latest.json")
+          if not path.exists():
+              print(f"ERROR: File not found: {path}")
+              sys.exit(1)
+
+          try:
+              with path.open("r", encoding="utf-8") as f:
+                  json.load(f)
+              print(f"JSON OK: {path} (size={path.stat().st_size} bytes)")
+          except Exception as e:
+              print(f"ERROR: Invalid JSON in {path}: {e}")
+              sys.exit(1)
+          PY
+
+      - name: Decide whether content changed (compare with previous latest in repo)
+        id: changed
+        run: |
+          set -euo pipefail
+
+          # Pokud byl soubor už v repu, git ukáže diff.
+          # Když nebyl, bereme to jako změnu.
+          if git ls-files --error-unmatch data/latest.json >/dev/null 2>&1; then
+            git add data/latest.json
+            if git diff --cached --quiet; then
+              echo "changed=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create archive copy (only if changed)
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          DATE=$(date -u +%F)  # YYYY-MM-DD (UTC)
+          cp "data/latest.json" "data/archive/data-$DATE.json"
+
+      - name: Commit & push (only if changed)
+        if: steps.changed.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add data/latest.json data/archive/
+          git commit -m "chore: update JSON (latest + archive) $(date -u +%F)"
+          git push
+
+      - name: No changes
+        if: steps.changed.outputs.changed != 'true'
+        run: echo "JSON unchanged; nothing to commit."
